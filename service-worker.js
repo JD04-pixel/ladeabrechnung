@@ -1,4 +1,4 @@
-const CACHE = 'ladeabrechnung-v7';
+const CACHE = 'ladeabrechnung-v8';
 
 const ASSETS = [
   './',
