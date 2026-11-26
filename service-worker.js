@@ -1,4 +1,4 @@
-const CACHE = 'ladeabrechnung-v6';
+const CACHE = 'ladeabrechnung-v7';
 
 const ASSETS = [
   './',
@@ -22,7 +22,7 @@ self.addEventListener('activate', event => {
     caches.keys().then(keys =>
       Promise.all(
         keys
-          .filter(key => key !== CACHE)
+          .filter(key => key.startsWith('ladeabrechnung-') && key !== CACHE)
           .map(key => caches.delete(key))
       )
     ).then(() => self.clients.claim())

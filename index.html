@@ -43,10 +43,10 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px 7px;b
   </section>
 
   <section class="card">
-    <span class="pill">BMF-Strompreispauschale 2026</span>
+    <span class="pill">BMF-Strompreispauschale</span>
     <h2>3. Strompreispauschale</h2>
-    <div class="stat"><span>Für 2026 fest hinterlegt</span><strong>34,00 ct/kWh</strong></div>
-    <div class="msg">Quelle: Bundesministerium der Finanzen (BMF), BMF-Schreiben vom 11.11.2025. Strompreispauschale 2026: 34 ct/kWh.</div>
+    <div class="stat"><span id="rateLabel">Abrechnungsmonat auswählen</span><strong id="rateValue">–</strong></div>
+    <div class="msg">Quelle: <a href="https://lsth.bundesfinanzministerium.de/lsth/2026/B-Anhaenge/Anhang-24/VIII/inhalt.html">BMF-Schreiben vom 11.11.2025, Rn. 30</a> und <a href="https://genesis.destatis.de/datenbank/online/table/61243-0001">Destatis 61243-0001</a>.</div>
   </section>
 
   <section class="card">
@@ -58,7 +58,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px 7px;b
       <div class="stat result"><span>Erstattung</span><strong id="amount">0,00 €</strong></div>
     </div>
     <div class="row two" style="margin-top:12px">
-      <div class="field"><label>Abrechnungsmonat</label><input id="month" type="month"></div>
+      <div class="field"><label for="month">Abrechnungsmonat</label><input id="month" type="month"><div id="monthInfo" class="msg">Die Ladevorgänge werden nach Startdatum zugeordnet.</div></div>
       <div class="field"><label>Abrechnungsdatum</label><input id="invoiceDate" type="date"></div>
     </div>
     <button class="btn" id="pdfBtn">PDF-Bericht erstellen</button>
@@ -76,7 +76,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px 7px;b
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const PRICE_CT=34;
+const RATE_CT_BY_YEAR = new Map([["2026",34],["2027",32]]);
 const PROFILE_KEY="dienstwagen_ladeabrechnung_profile_v3";
 let meta={},rows=[];
 
@@ -112,26 +112,43 @@ function parseCSV(text){
     const a=lines[i]; if(!a[0]||a.every(x=>!String(x).trim()))continue;
     const o={}; headers.forEach((h,j)=>o[h]=(a[j]||"").trim()); rows.push(o);
   }
-  if(rows.length&&!$("month").value)$("month").value=detectMonth(rows[0]["Charging start"]);
+  const months = [...new Set(rows.map(r => detectMonth(r["Charging start"])).filter(Boolean))].sort();
+  $("month").value = months.length === 1 ? months[0] : "";
   update();
   $("status").className="msg ok";
   $("status").textContent="CSV erkannt: "+rows.length+" Ladevorgang/Ladevorgänge eingelesen.";
 }
 function update(){
-  const grid=rows.reduce((s,r)=>s+num(r["Charged energy from grid [kWh]"]),0);
-  const total=rows.reduce((s,r)=>s+num(r["Charged energy [kWh]"]),0);
-  $("count").textContent=rows.length;
+  const month = $("month").value;
+  const year = month.slice(0,4);
+  const priceCt = RATE_CT_BY_YEAR.get(year);
+  const monthRows = month ? rows.filter(r => detectMonth(r["Charging start"]) === month) : [];
+  const grid = monthRows.reduce((s,r)=>s+num(r["Charged energy from grid [kWh]"]),0);
+  const total = monthRows.reduce((s,r)=>s+num(r["Charged energy [kWh]"]),0);
+  const invalid = rows.filter(r => !detectMonth(r["Charging start"])).length;
+  const amount = priceCt === undefined ? null : grid*priceCt/100;
+  let error = "";
+  if (!rows.length) error = "Bitte zuerst eine myAMPERFIED-CSV mit Ladevorgängen einlesen.";
+  else if (invalid) error = invalid+" Ladevorgang/Ladevorgänge ohne erkennbares Startdatum. Bitte die CSV prüfen.";
+  else if (!month) error = "Bitte einen Abrechnungsmonat auswählen.";
+  else if (priceCt === undefined) error = "Für "+year+" ist noch keine Strompreispauschale hinterlegt.";
+  else if (!monthRows.length) error = "Für "+monthLabel(month)+" enthält die CSV keine Ladevorgänge.";
+  $("rateLabel").textContent = month ? "Abrechnungsjahr "+year : "Abrechnungsmonat auswählen";
+  $("rateValue").textContent = priceCt === undefined ? "–" : fmt(priceCt)+" ct/kWh";
+  $("monthInfo").textContent = rows.length ? (error || monthRows.length+" von "+rows.length+" Ladevorgängen im gewählten Monat (nach Startdatum).") : "Die Ladevorgänge werden nach Startdatum zugeordnet.";
+  $("count").textContent=monthRows.length;
   $("gridKwh").textContent=fmt(grid)+" kWh";
   $("totalKwh").textContent=fmt(total)+" kWh";
-  $("amount").textContent=money(grid*PRICE_CT/100);
+  $("amount").textContent=error ? "–" : money(amount);
   const tb=$("txBody"); tb.innerHTML="";
-  rows.forEach(r=>{
+  monthRows.forEach(r=>{
     const tr=document.createElement("tr");
     [r["Charging start"]||"",r["Charging end"]||"",fmt(num(r["Charged energy from grid [kWh]"])),fmt(num(r["Charged energy [kWh]"]))].forEach(v=>{
       const td=document.createElement("td"); td.textContent=v; tr.appendChild(td);
     });
     tb.appendChild(tr);
   });
+  return {month, year, priceCt, monthRows, grid, amount, error};
 }
 function saveProfile(show=true){
   localStorage.setItem(PROFILE_KEY,JSON.stringify({
@@ -150,14 +167,12 @@ function resetImport(){
   $("status").className="msg";$("status").textContent="Bitte die heruntergeladene CSV aus der Wallbox-App auswählen.";
 }
 async function generatePDF(){
-  update();
-  if(!rows.length){$("status").className="msg err";$("status").textContent="Bitte zuerst eine myAMPERFIED-CSV mit Ladevorgängen einlesen.";return}
+  const {month, year, priceCt, monthRows, grid, amount, error} = update();
+  if(error){$("status").className="msg err";$("status").textContent=error;return}
   if(!window.jspdf||!window.jspdf.jsPDF){$("status").className="msg err";$("status").textContent="PDF-Modul konnte nicht geladen werden. Bitte Internetverbindung prüfen.";return}
 
   const {jsPDF}=window.jspdf;
   const doc=new jsPDF({unit:"mm",format:"a4"});
-  const grid=rows.reduce((s,r)=>s+num(r["Charged energy from grid [kWh]"]),0);
-  const amount=grid*PRICE_CT/100;
   const left=18,right=192; let y=18;
   const line=(label,value,bold=false)=>{
     doc.setFont("helvetica",bold?"bold":"normal");doc.setFontSize(10);
@@ -165,7 +180,7 @@ async function generatePDF(){
   };
 
   doc.setFont("helvetica","bold");doc.setFontSize(18);doc.text("Dienstwagen - Ladekostenabrechnung",left,y);y+=8;
-  doc.setFont("helvetica","normal");doc.setFontSize(10);doc.text("Abrechnungszeitraum: "+monthLabel($("month").value),left,y);y+=10;
+  doc.setFont("helvetica","normal");doc.setFontSize(10);doc.text("Abrechnungszeitraum: "+monthLabel(month),left,y);y+=10;
   doc.line(left,y,right,y);y+=8;
   doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("ABRECHNUNGSEMPFAENGER",left,y);y+=6;
   line("Mitarbeiter",$("employee").value||"-"); line("Arbeitgeber",$("employer").value||"-");
@@ -176,18 +191,18 @@ async function generatePDF(){
   line("Wallbox-Seriennummer",meta["Wallbox serial number"]||"-");
   line("Messsystem",(meta["meter"]||"MID").toUpperCase());
   line("MID-Zaehler-Seriennummer",meta["MID serial number"]||"-");
-  line("Anzahl Ladevorgaenge",rows.length);
+  line("Anzahl Ladevorgaenge",monthRows.length);
   line("Geladene Energie aus dem Netz",fmt(grid)+" kWh"); y+=3;
   doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("BERECHNUNG",left,y);y+=6;
-  line("BMF-Strompreispauschale 2026",fmt(PRICE_CT)+" ct/kWh");
-  line("Rechenweg",fmt(grid)+" kWh x "+fmt(PRICE_CT/100,4)+" EUR/kWh"); y+=3;
+  line("BMF-Strompreispauschale "+year,fmt(priceCt)+" ct/kWh");
+  line("Rechenweg",fmt(grid)+" kWh x "+fmt(priceCt/100,4)+" EUR/kWh"); y+=3;
   doc.setFont("helvetica","bold");doc.setFontSize(13);doc.text("Erstattungsbetrag",left,y);
   doc.text(money(amount).replace("€","EUR"),right,y,{align:"right"});y+=12;
   doc.setFont("helvetica","normal");doc.setFontSize(8);
-  const source="Quelle: Bundesministerium der Finanzen (BMF), BMF-Schreiben vom 11.11.2025. Strompreispauschale 2026: 34 ct/kWh. Berechnung auf Basis der in der myAMPERFIED-Datei ausgewiesenen Netzladung.";
+  const source="Quelle: BMF-Schreiben vom 11.11.2025, Rn. 30; Destatis 61243-0001. Berechnung auf Basis der in der myAMPERFIED-Datei ausgewiesenen Netzladung im Abrechnungsmonat.";
   doc.text(doc.splitTextToSize(source,right-left),left,y);
 
-  const filename="Ladeabrechnung_"+($("month").value||"Bericht")+".pdf";
+  const filename="Ladeabrechnung_"+month+".pdf";
   const blob=doc.output("blob");
   const file=new File([blob],filename,{type:"application/pdf"});
 
@@ -211,8 +226,9 @@ async function generatePDF(){
 
 $("file").addEventListener("change",async e=>{
   try{const f=e.target.files[0];if(f)parseCSV(await f.text())}
-  catch(err){$("status").className="msg err";$("status").textContent=err.message}
+  catch(err){resetImport();$("status").className="msg err";$("status").textContent=err.message}
 });
+$("month").addEventListener("input",update);
 $("pdfBtn").addEventListener("click",generatePDF);
 $("saveBtn").addEventListener("click",()=>saveProfile(true));
 $("resetBtn").addEventListener("click",resetImport);
